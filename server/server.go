@@ -1103,6 +1103,36 @@ func cmdConfig(_ *Server, _ *Client, args []resp.Value) resp.Value {
 	s.handlers["TYPE"] = cmdType
 	s.handlers["KEYS"] = cmdKeys
 	s.handlers["RENAME"] = cmdRename
+	s.handlers["EXPIRE"] = cmdExpire
+	s.handlers["PEXPIRE"] = cmdPExpire
+	s.handlers["TTL"] = cmdTTL
+	s.handlers["PTTL"] = cmdPTTL
+	s.handlers["PERSIST"] = cmdPersist
+
+	// List
+	s.handlers["LPUSH"] = cmdLPush
+	s.handlers["RPUSH"] = cmdRPush
+	s.handlers["LPOP"] = cmdLPop
+	s.handlers["RPOP"] = cmdRPop
+	s.handlers["LRANGE"] = cmdLRange
+	s.handlers["LLEN"] = cmdLLen
+
+	// Set
+	s.handlers["SADD"] = cmdSAdd
+	s.handlers["SREM"] = cmdSRem
+	s.handlers["SMEMBERS"] = cmdSMembers
+	s.handlers["SISMEMBER"] = cmdSIsMember
+	s.handlers["SCARD"] = cmdSCard
+
+	// Hash
+	s.handlers["HSET"] = cmdHSet
+	s.handlers["HGET"] = cmdHGet
+	s.handlers["HDEL"] = cmdHDel
+	s.handlers["HGETALL"] = cmdHGetAll
+	s.handlers["HEXISTS"] = cmdHExists
+	s.handlers["HLEN"] = cmdHLen
+
+	// Pub/Sub
 }
 
 
@@ -1363,4 +1393,341 @@ func cmdRename(s *Server, _ *Client, args []resp.Value) resp.Value {
 	s.appendAOF("RENAME", args)
 	return resp.SimpleStringVal("OK")
 }
+
+func cmdExpire(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'expire' command")
+	}
+	secs, err := resp.ParseInt(args[1])
+	if err != nil {
+		return resp.ErrorVal("ERR value is not an integer or out of range")
+	}
+	ok := s.store.Expire(args[0].Str, time.Duration(secs)*time.Second)
+	s.appendAOF("EXPIRE", args)
+	if ok {
+		return resp.IntegerVal(1)
+	}
+	return resp.IntegerVal(0)
+}
+
+func cmdPExpire(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'pexpire' command")
+	}
+	ms, err := resp.ParseInt(args[1])
+	if err != nil {
+		return resp.ErrorVal("ERR value is not an integer or out of range")
+	}
+	ok := s.store.Expire(args[0].Str, time.Duration(ms)*time.Millisecond)
+	s.appendAOF("PEXPIRE", args)
+	if ok {
+		return resp.IntegerVal(1)
+	}
+	return resp.IntegerVal(0)
+}
+
+func cmdTTL(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'ttl' command")
+	}
+	ttl := s.store.GetTTL(args[0].Str)
+	if ttl == -2 {
+		return resp.IntegerVal(-2)
+	}
+	if ttl == -1 {
+		return resp.IntegerVal(-1)
+	}
+	return resp.IntegerVal(int64(ttl.Seconds()))
+}
+
+func cmdPTTL(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'pttl' command")
+	}
+	ttl := s.store.GetTTL(args[0].Str)
+	if ttl == -2 {
+		return resp.IntegerVal(-2)
+	}
+	if ttl == -1 {
+		return resp.IntegerVal(-1)
+	}
+	return resp.IntegerVal(ttl.Milliseconds())
+}
+
+func cmdPersist(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'persist' command")
+	}
+	ok := s.store.Persist(args[0].Str)
+	s.appendAOF("PERSIST", args)
+	if ok {
+		return resp.IntegerVal(1)
+	}
+	return resp.IntegerVal(0)
+}
+
+// --- List ---
+
+func cmdLPush(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) < 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'lpush' command")
+	}
+	vals := make([]string, len(args)-1)
+	for i := 1; i < len(args); i++ {
+		vals[i-1] = args[i].Str
+	}
+	n, err := s.store.LPush(args[0].Str, vals...)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	s.appendAOF("LPUSH", args)
+	return resp.IntegerVal(int64(n))
+}
+
+func cmdRPush(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) < 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'rpush' command")
+	}
+	vals := make([]string, len(args)-1)
+	for i := 1; i < len(args); i++ {
+		vals[i-1] = args[i].Str
+	}
+	n, err := s.store.RPush(args[0].Str, vals...)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	s.appendAOF("RPUSH", args)
+	return resp.IntegerVal(int64(n))
+}
+
+func cmdLPop(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'lpop' command")
+	}
+	val, ok, err := s.store.LPop(args[0].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	if !ok {
+		return resp.NullBulkString()
+	}
+	s.appendAOF("LPOP", args)
+	return resp.BulkStringVal(val)
+}
+
+func cmdRPop(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'rpop' command")
+	}
+	val, ok, err := s.store.RPop(args[0].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	if !ok {
+		return resp.NullBulkString()
+	}
+	s.appendAOF("RPOP", args)
+	return resp.BulkStringVal(val)
+}
+
+func cmdLRange(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 3 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'lrange' command")
+	}
+	start, err := resp.ParseInt(args[1])
+	if err != nil {
+		return resp.ErrorVal("ERR value is not an integer or out of range")
+	}
+	stop, err := resp.ParseInt(args[2])
+	if err != nil {
+		return resp.ErrorVal("ERR value is not an integer or out of range")
+	}
+	items, err := s.store.LRange(args[0].Str, int(start), int(stop))
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	vals := make([]resp.Value, len(items))
+	for i, item := range items {
+		vals[i] = resp.BulkStringVal(item)
+	}
+	return resp.ArrayVal(vals)
+}
+
+func cmdLLen(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'llen' command")
+	}
+	n, err := s.store.LLen(args[0].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	return resp.IntegerVal(int64(n))
+}
+
+// --- Set ---
+
+func cmdSAdd(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) < 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'sadd' command")
+	}
+	members := make([]string, len(args)-1)
+	for i := 1; i < len(args); i++ {
+		members[i-1] = args[i].Str
+	}
+	n, err := s.store.SAdd(args[0].Str, members...)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	s.appendAOF("SADD", args)
+	return resp.IntegerVal(int64(n))
+}
+
+func cmdSRem(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) < 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'srem' command")
+	}
+	members := make([]string, len(args)-1)
+	for i := 1; i < len(args); i++ {
+		members[i-1] = args[i].Str
+	}
+	n, err := s.store.SRem(args[0].Str, members...)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	s.appendAOF("SREM", args)
+	return resp.IntegerVal(int64(n))
+}
+
+func cmdSMembers(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'smembers' command")
+	}
+	members, err := s.store.SMembers(args[0].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	vals := make([]resp.Value, len(members))
+	for i, m := range members {
+		vals[i] = resp.BulkStringVal(m)
+	}
+	return resp.ArrayVal(vals)
+}
+
+func cmdSIsMember(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'sismember' command")
+	}
+	ok, err := s.store.SIsMember(args[0].Str, args[1].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	if ok {
+		return resp.IntegerVal(1)
+	}
+	return resp.IntegerVal(0)
+}
+
+func cmdSCard(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'scard' command")
+	}
+	n, err := s.store.SCard(args[0].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	return resp.IntegerVal(int64(n))
+}
+
+// --- Hash ---
+
+func cmdHSet(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) < 3 || len(args)%2 == 0 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'hset' command")
+	}
+	fields := make(map[string]string)
+	for i := 1; i < len(args); i += 2 {
+		fields[args[i].Str] = args[i+1].Str
+	}
+	n, err := s.store.HSet(args[0].Str, fields)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	s.appendAOF("HSET", args)
+	return resp.IntegerVal(int64(n))
+}
+
+func cmdHGet(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'hget' command")
+	}
+	val, ok, err := s.store.HGet(args[0].Str, args[1].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	if !ok {
+		return resp.NullBulkString()
+	}
+	return resp.BulkStringVal(val)
+}
+
+func cmdHDel(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) < 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'hdel' command")
+	}
+	fields := make([]string, len(args)-1)
+	for i := 1; i < len(args); i++ {
+		fields[i-1] = args[i].Str
+	}
+	n, err := s.store.HDel(args[0].Str, fields...)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	s.appendAOF("HDEL", args)
+	return resp.IntegerVal(int64(n))
+}
+
+func cmdHGetAll(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'hgetall' command")
+	}
+	all, err := s.store.HGetAll(args[0].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	if all == nil {
+		return resp.ArrayVal(nil)
+	}
+	vals := make([]resp.Value, 0, len(all)*2)
+	for k, v := range all {
+		vals = append(vals, resp.BulkStringVal(k), resp.BulkStringVal(v))
+	}
+	return resp.ArrayVal(vals)
+}
+
+func cmdHExists(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'hexists' command")
+	}
+	ok, err := s.store.HExists(args[0].Str, args[1].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	if ok {
+		return resp.IntegerVal(1)
+	}
+	return resp.IntegerVal(0)
+}
+
+func cmdHLen(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'hlen' command")
+	}
+	n, err := s.store.HLen(args[0].Str)
+	if err != nil {
+		return resp.ErrorVal(err.Error())
+	}
+	return resp.IntegerVal(int64(n))
+}
+
+// --- Pub/Sub ---
 
