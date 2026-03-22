@@ -1133,6 +1133,16 @@ func cmdConfig(_ *Server, _ *Client, args []resp.Value) resp.Value {
 	s.handlers["HLEN"] = cmdHLen
 
 	// Pub/Sub
+	s.handlers["SUBSCRIBE"] = cmdSubscribe
+	s.handlers["UNSUBSCRIBE"] = cmdUnsubscribe
+	s.handlers["PUBLISH"] = cmdPublish
+
+	// Transaction
+	s.handlers["MULTI"] = cmdMulti
+	s.handlers["EXEC"] = cmdExec
+	s.handlers["DISCARD"] = cmdDiscard
+
+	// Server
 }
 
 
@@ -1730,4 +1740,104 @@ func cmdHLen(s *Server, _ *Client, args []resp.Value) resp.Value {
 }
 
 // --- Pub/Sub ---
+
+func cmdSubscribe(s *Server, c *Client, args []resp.Value) resp.Value {
+	if c == nil || len(args) < 1 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'subscribe' command")
+	}
+	if c.subscriber == nil {
+		c.subscriber = pubsub.NewSubscriber()
+	}
+	c.subMode = true
+	channels := make([]string, len(args))
+	for i, a := range args {
+		channels[i] = a.Str
+	}
+	s.ps.Subscribe(c.subscriber, channels...)
+	// Start the forwarder goroutine to push messages to the TCP connection.
+	s.startSubForwarder(c)
+	return resp.Value{}
+}
+
+func cmdUnsubscribe(s *Server, c *Client, args []resp.Value) resp.Value {
+	if c == nil {
+		return resp.ErrorVal("ERR wrong number of arguments for 'unsubscribe' command")
+	}
+	if c.subscriber == nil {
+		return resp.SimpleStringVal("OK")
+	}
+	channels := make([]string, len(args))
+	for i, a := range args {
+		channels[i] = a.Str
+	}
+	remaining := s.ps.Unsubscribe(c.subscriber, channels...)
+	// Drain any remaining unsubscribe confirmations.
+	s.drainPubSubMessages(c)
+	if remaining == 0 {
+		c.subMode = false
+		if c.subForwarder != nil {
+			close(c.subForwarder)
+			c.subForwarder = nil
+		}
+	}
+	return resp.Value{}
+}
+
+func cmdPublish(s *Server, _ *Client, args []resp.Value) resp.Value {
+	if len(args) != 2 {
+		return resp.ErrorVal("ERR wrong number of arguments for 'publish' command")
+	}
+	count := s.ps.Publish(args[0].Str, args[1].Str)
+	return resp.IntegerVal(int64(count))
+}
+
+// --- Transaction ---
+
+func cmdMulti(_ *Server, c *Client, _ []resp.Value) resp.Value {
+	if c == nil {
+		return resp.SimpleStringVal("OK")
+	}
+	if c.inMulti {
+		return resp.ErrorVal("ERR MULTI calls can not be nested")
+	}
+	c.inMulti = true
+	c.multiQueue = nil
+	return resp.SimpleStringVal("OK")
+}
+
+func cmdExec(s *Server, c *Client, _ []resp.Value) resp.Value {
+	if c == nil {
+		return resp.NullArray()
+	}
+	if !c.inMulti {
+		return resp.ErrorVal("ERR EXEC without MULTI")
+	}
+	c.inMulti = false
+	results := make([]resp.Value, len(c.multiQueue))
+	for i, cmdVal := range c.multiQueue {
+		cmd, args := cmdVal.ToCommandArgs()
+		handler, ok := s.handlers[cmd]
+		if !ok {
+			results[i] = resp.ErrorVal(fmt.Sprintf("ERR unknown command '%s'", strings.ToLower(cmd)))
+			continue
+		}
+		results[i] = handler(s, c, args)
+	}
+	c.multiQueue = nil
+	return resp.ArrayVal(results)
+}
+
+func cmdDiscard(_ *Server, c *Client, _ []resp.Value) resp.Value {
+	if c == nil {
+		return resp.SimpleStringVal("OK")
+	}
+	if !c.inMulti {
+		return resp.ErrorVal("ERR DISCARD without MULTI")
+	}
+	c.inMulti = false
+	c.multiQueue = nil
+	return resp.SimpleStringVal("OK")
+}
+
+// --- Server ---
 
