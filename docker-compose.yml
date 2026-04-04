@@ -1,0 +1,28 @@
+services:
+  redis-clone:
+    build: .
+    container_name: redis-clone
+    ports:
+      - "6380:6380"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "echo PING | nc -w 1 localhost 6380 | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  redis-clone-test:
+    build:
+      context: .
+      target: builder
+    container_name: redis-clone-test
+    working_dir: /src
+    command: ["go", "test", "-mod=mod", "./...", "-race", "-v"]
+    profiles:
+      - test
+
+volumes:
+  redis-data:

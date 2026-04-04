@@ -1,0 +1,24 @@
+# Binary
+redis-clone
+
+# AOF
+appendonly.aof
+*.aof
+
+# Test / coverage
+*.exe
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Docker
+.docker/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
